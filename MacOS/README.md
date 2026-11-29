@@ -1,5 +1,7 @@
 # macOS-Versionen
 
+Du bist wegen des Update-Hinweises im Programm hier? In der [Update-Anleitung](UPDATE.md) steht, welche Datei du herunterladen musst und wann ein Update nötig ist.
+
 Wähle die Version passend zu deinen Projektdateien:
 
 - **[V2](V2/)** – empfohlen: unterstützt `.xcs` und `.xs` (ab xTool Studio 1.7). Kann Projekte von USB-Sticks oder aus Ordnern zusammenführen und bietet zusätzliche Optionen für Gerät, Material und Leinwand.
