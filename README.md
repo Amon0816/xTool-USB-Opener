@@ -33,11 +33,11 @@ In Zukunft ist ein Auswahlfenster geplant. Die Holzarten können aber auch weite
 
 ## Bilder
 
-Die Übersicht zeigt den xTool USB Opener während der Verwendung auf einem Mac.
+Hier sind die Importieren datein in xTool Studio
 
 <img src="Media/xTool_Mac.png" alt="xTool USB Opener auf dem Mac" width="500">
 
-Die Programmoberfläche zeigt die verfügbaren Optionen zum Öffnen der Dateien.
+Die Programm-Oberfläche vom xTool USB Opener
 
 <img src="Media/GUI_Mac.png" alt="GUI auf dem Mac" width="500">
 
