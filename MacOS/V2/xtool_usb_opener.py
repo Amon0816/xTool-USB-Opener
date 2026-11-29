@@ -25,12 +25,16 @@ Start:    python3 xtool_usb_opener.py
 Benötigt: Python 3.9+ mit Tkinter (keine weiteren Pakete).
 """
 
+import base64
 import copy
+import io
 import json
 import math
 import os
 import plistlib
+import random
 import re
+import string
 import shutil
 import subprocess
 import sys
@@ -479,6 +483,20 @@ def _distribute_params(merged, target_id):
     dd["value"].extend(new_entries)
 
 
+def pick_base_index(flags, prefer_material):
+    """
+    Wählt die Datei, deren Grundgerüst (Gerät, Lasermodul, Material) übernommen wird.
+    flags = [(passt_zum_Gerät, hat_gewünschtes_Material)] je Datei.
+    Reihenfolge: Gerät passt + Material passt, dann Gerät passt, dann die erste Datei.
+    """
+    def rank(i):
+        device_ok, material_ok = flags[i]
+        if device_ok and (material_ok or not prefer_material):
+            return (0, i)
+        return (1 if device_ok else 2, i)
+    return min(range(len(flags)), key=rank)
+
+
 def layout_blocks(blocks, gap, max_width, paginate, page_h, arrange=True):
     """
     Ordnet die Designs der Dateien von links nach rechts an, bei Bedarf in einer
@@ -520,6 +538,10 @@ def layout_blocks(blocks, gap, max_width, paginate, page_h, arrange=True):
             for key, delta in (("x", dx), ("y", dy), ("offsetX", dx), ("offsetY", dy)):
                 if _num(d.get(key)):
                     d[key] += delta
+            tf = d.get("transform")
+            if isinstance(tf, list) and len(tf) == 6 and _num(tf[4]) and _num(tf[5]):
+                tf[4] += dx   # Verschiebung (e, f) der Transformationsmatrix
+                tf[5] += dy
             if _num(d.get("zOrder")):
                 d["zOrder"] += z_offset
         if z_values:
@@ -550,6 +572,17 @@ def merge_xcs(entries, gap=STANDARD_ABSTAND, max_width=400, profile=None, profil
         usable.append((path, proj))
     if not usable:
         raise ValueError("Keine der Dateien hat ein bekanntes .xcs-Format.")
+
+    # Grundgerüst: Datei, die zum Gerät (und Material) passt, kommt zuerst
+    if len(usable) > 1:
+        flags = [
+            (profile_label is None or matches_device(proj, profile_label),
+             bool(MATERIAL_HINT.search(json.dumps(proj, ensure_ascii=False))))
+            for _p, proj in usable
+        ]
+        base_pos = pick_base_index(flags, use_material)
+        if base_pos:
+            usable.insert(0, usable.pop(base_pos))
 
     merged = copy.deepcopy(usable[0][1])
     target = merged["canvas"][0]
@@ -942,13 +975,167 @@ def _bump_counts(obj, old, new):
     return changed
 
 
+_BUILTIN_S1_40W_B64 = (
+    "UEsDBBQAAAAIAJVwfV0gAZzXPQAAAEAAAAAaAAAAbWV0YS9wZXJzaXN0ZW5jZS1tZXRhLmpzb26r5lJQUCpOzkjNTQxLLSrO"
+    "zM9TslJQMtIz0DNQ0gHJFRTll+Qn5+eAhCuSi3XL84uyiwsSk1N1y4yUuGoBUEsDBBQAAAAIAJVwfV3hwxiSAAIAAE8EAAAM"
+    "AAAAcHJvamVjdC5qc29unZNdb5swFIbv+yusXLVS+TDEBLarqtlH1GWbluxDmiZk7EPjFTAzhq2r+t9nDGnItEpTJcTF+55j"
+    "Xp/zcHeC0CxNuyBNZ8+QVi2c90oHqhGyMtIscH3Xn1m1YTso6Ro0NcadUR60T9N6PNYbN5eqpLqXuVDAtFS3e6sU14pq4C+V"
+    "LPuCSdfeuug78SIhCYl9Mp/HvvHvbZRaye/mvBXvWyOyIBw4cQKcxM6cZOAk1AdnjkmQhTnOcTDeYGzbKspgtXxS71taQt/4"
+    "sdJCF8AHkzItOrikVUebIRT4MWNRTp2Y8sAcDNyJw5w4OMh8wsKM4SiZ9i6hEyaU7V0vAwfPpptYVbmcDF22itkUNdsPjdb1"
+    "ZAvYxeYJ9mZDu+NxYmxe0ei21H5U/hZFQT3i+uh0TZmotGx2z9Gq0lAgI6B3G/QFYT/FJF2coYu6LuAzZFdCeyRcuGGETq9e"
+    "b9dvzlEhbgC9AnYjz9CvrZTFRrdcSG9MhS53Zung4TAycC2wH7rzBL0ozHSVrDyjGujQhuZUifHoAxrVB/jRGpj4EXPRgR4z"
+    "iPU/q/YFPyF7pOABL6agB/Bv/KxXSi7y28estoDmsChmgbDKV6ug/wTDFn8bA3OLxtEhAyFD1SG1NLT0F1EwENJ4I7SOtdy6"
+    "uh6oYm2jZfl+MJd0+kM/8RfpQ5zc/wFQSwMEFAAAAAgAlXB9XRiv/3ofAgAArggAAA0AAABwcm9maWxlcy5qc29uzVVdb9ow"
+    "FH3vr0A8V1UKokN9Y8AQHQVWAq+RcW6CR7Az2+kKFf+9tvmIEwzdpKrbQ5T4nnN8c7/s16tKpZpyFpEERPW+8qrWueWedGu/"
+    "6mg9XEcIH1GFk1Ct3KzrA0ehGIQgNPbXKWj+rNv2R09Bd9h7as36w17OfUZJZvkv6QckXsgJyzg228wV9yjVRPYbuAJuLZtI"
+    "AfQ/1jzLyCEFJEvMECKGM+07QomAUyQIiZCIGt91CwaK5gl8Bx45tEtl7uQ6b49szXt7Xczyj+Zs1aTThfSi5vksF1gXsvyt"
+    "PxgEf5dqgRFt0Tgxv2pFgbRtv2/NsmPOhDgIyqF/SN2af1A3Kohca6tnk+dErlA6URE9stD43ZiPTy+5HQBapQ6FNgcJ0Fgu"
+    "tOCmUcZWhAauLBmQZRJ4AGHsKoLqmCSQ+47gEGcJ4nYKWBQJkIGhhYQDloRRze0PA38UjKZ+9WLL1pcP3dbLSzT5edc637IF"
+    "1vsHQ3vq+59zLNzevddeOJNS+ehw5qqccr9U6CPIBTMRM1rwHREuZDvfYqYDKTUTvgyHIDBQ2aeqyioPnd3yZAiMdQx8IiF1"
+    "dutXDmg5ZsRoy3HMj2APjvOCMsmqTtKEbOCkU3P4sAFmmfLmpLQNVDxNctQan9JQHynjfVW9DxjLnW70DFyVyiFlO8RW3zQu"
+    "jsWyWUcou/U2D18W58eiwPp392XDc02G91/emFf62b4BUEsDBBQAAAAIAJVwfV0sxzt8RgEAAE0CAAAyAAAAY2FudmFzZXMv"
+    "ZTA4Y2M2ZmEtOGFkMi00NWVkLTgzZjUtMTJiMDVjM2JjMTY5Lmpzb25VkV9rwjAUxd/3KaR7XaWt07m9aec2QcGHspcxRprc"
+    "1rB6U/JHLNLvvjQ2dRJo4HdPzj339nw3GgWcBS+jAKI5pbOChHPCkvBxCiycT4ppGCd5NKWTnMaz5+Ch02uuK+ienGuCULXx"
+    "Be85Y4CWF6RS4FBFGpCvRBNLzxZYdB9FORQwAIuQHJydLS1Xbyvn5gpCMpC2Eg/kyBXPXXMtDTja2m/rupVSmNp3u6CcaLq/"
+    "DQCoZZM1tWu5XGTpx0+22u42i8x3DnKOjGOprOLre7CHkwZkayzE1ewIUnHRDR0k43g2fvIWB44pwSNRn1dFNLbHCxhXtV3P"
+    "TgoKSqUCC15uST1EtxJpKpC7ypQcb0bwpXfDGfiMfcru9/SzJSwYstO9wd8NaYTR1/B9hFQY7Oikf++0Hsb/4RoZnMCtpQ8S"
+    "udvt6K79A1BLAwQUAAAACACVcH1du0aA/pgDAAA3FQAAPQAAAGNhbnZhc2VzL2UwOGNjNmZhLThhZDItNDVlZC04M2Y1LTEy"
+    "YjA1YzNiYzE2OS9kaXNwbGF5cy0wLmpzb27tVtuO2zYQfd+vMNzXyKBEiSL72E0LBCiQYLMoWgR5GFIjm11ZNCh6k+1i/70U"
+    "faFkGb1s0kUD2AZk64zm4sOZOX68ms3mCtp76N5U8+9ncyRcKVZDwqHKkrzAKuG0LpI0k6RQVKqUifmr4LXatndv2go/ez8S"
+    "oEp3mwYeOg988Pez2WO4eosOwVlJlRRQJTUriySn/iJ4IZKcFymlqpAgIAQPPi2s0Xu126Y5Yu5h02Pzmx+vb+OTfQWp4Isy"
+    "p7xMj/BDD5NikTJKSH6EoV02eKg5IJ2CgBzKPYR8Fe9DrP3tU3S8w09TP3LiRyZ+G31v3HMcG+NLff/MrKauO3S/nidrZ/zt"
+    "PGU+7d0NOG282dktHg26u25Mh+/ArU5Nf7y1FVqP0kiX2VqFu0aDslAMCE0IUyzJFcVESI6JyphgiFJCReIJL63Zbm5hGVrr"
+    "4wQOnZtJBMgz31zSB5S0SoCVvn3rAlKFRBJVx4C+TdHuPb8jRGKNJ8Zr0xh71nyvOy1Dw4x+sLF6qduhW/+KbtiC97q10Ha1"
+    "setT9535NXQTJvf53jtwk6T9yRwMNTRdtFjc0f02lNVXFEtR286Z9WtwMO4jB/IHi3DX0/z4NGiozoF174xuQ9c+TVrLGuOu"
+    "zXpjWmzd7oBjtrVnJayYX9B22oRayMK/4yPQbFYwHLl5rZtmXNwGfPrb/QJQgeZBhecPZXZ4cjwfx3TTiXbW3OHzEo/4/7vM"
+    "A+yTrsL4DDEFmz6b3Do3TPa72R3lWjscVRGAn7X/8OZ8lFAv2zWGgyOLYvKDsa5RuZO5coMm/XCMNaiPnP06eGC6YWaDxbKH"
+    "YsIDBSxfZCwXg720Qr1c9cUXuQ8oSsEGy+enXZOMG7/RLR6mMCWEMiHGbRVHVIiM14OtYKHS226kDWv4fHNAs3JBy5wLHhe5"
+    "7SnX9z6hbdHuJ6qXrKsBzScyKCtelxUnCXK/8HLCaCJo5tUWCZUoKlQFebYMErqgNKVZrLEXA54uSs5TEsm7qOA5rqIKThn7"
+    "IhHMXkYES0zLyodMhPCXvCjSBDCFBClhDGspOLuI4N52EcGLCO7t/5UIThbMLO6Vl9NAlmdpnrJRV8UJrYUXH/nSGvjvNt9X"
+    "0UDPw4JzMvw3cBHBvxbBM5R9kQrGMP9Ay5TgFZGKJgoznuRUiASE/5skRU1FWaTIMf1mtGw8nhcxC8hFzL5xMYv74Sur2Xgi"
+    "/kdi5q8fr57+BFBLAwQUAAAACACVcH1daCExoagHAADuJAAAGQAAAGRldmljZXMvZGV2aWNlLU1EMi0xLmpzb27dWk2P28YZ"
+    "vvtXEDolgOWSoqSVfNuV5K28+rKlXdR2DWE4HEqzIjk0ZyhLCgwEcVH0kCI5tAgCNGgN5FADOQRF0xZImhy2vss/oTVqFCj8"
+    "Hzr8kMRPWU633XUOuxL5PvPOO+/H8w5HfO+KIOSwmrsu5Nr1Ql7KXXVvqGiKIaoRFQUC/zaasaYH7UvrGx1goPAtizxENr9x"
+    "j18IQlHkH/d9gU0gohSbIy59z5PmkFiBsKyBfAWohXyxhNR8RdZKeamgiCUoK1AqV9fotaE7jbq6GgMgw1PUDtbS2u83bg97"
+    "rf1OYwMxuJCG5hGiuLDANWJkEhupdUwtHcybqjvy3v2rYYgKGIgNc6cBDNkY6FwiXY2KNAKB3kLmiI251HR0PQbAtOf772De"
+    "AnPPwxrQKYrBLMDGPR2Ypu/mHHAYycXnwroexlBkAZubFsdRCMw6thH3HzFdICPWgBwQxogRxyITKDrqqmpjiswjZGscz2wn"
+    "bp4Pu40MMuXZZRjEbKgjlLEWHZuobwHomyleEwsxABtjODG5T7hYznBoujdVTBkwIUqXWjxKBmKek1MHgy1SDZiHCLhCMa7W"
+    "sbGGkZ0l5p7m4eK+rgXpeC8C4JAbrf12e/+g1Yi5n4sGx7c7w25nuN/kWXvc7iUR3XqXi253B43aoNnt5CLy+zFjRrriVoye"
+    "4aBgJSdyxloUACc8cpNedMmSGAcCq2BgE/e2u2YG6TFFappL1oYm1hszMiFPtTGBSjMwCZphOpwPmQ1MamDOccQc8orCZGgT"
+    "XR+u6z7q8tDVowh7cKbkNcrLREtmwUp4HTcKD2Qw78w1AOPVuMLcqpwYFfN4zEStkoWRJzcb+7OZ1j8t74cNjBIa5xU4jnHk"
+    "RnBdaZ8UDm+qzW6lRhKYNW+nYJNR883y28wOa3V5iji2V8obgk1gQtQbNy4kHcwtTw/RNAzT9ISwnoVSCsAlU6O/tmmbLh/K"
+    "HWv4C5b2iqWylKqU83XCuhjsUWLVnGVtG8d720bpuiO38GjMNjYruhPvBv6AoLeXxBQhtZBXooki96Q2shBgGS5TEadrh6b3"
+    "gTBiGCJuOQXm95eg/2TpmnBxfaNHjLsxcv0oXjZeDpv1ZlWDBe0BPaq/Lt8j2N3yfUvd/gDzvfD/ynd3Q7NvjnSUbDGeHLiy"
+    "YNY0o6BNKF0pyMqu711UhW1FVUgtudcUlUkxm2dWpIKZAaw+98lqb7zwvly6+kxbODCsLRpc8VBf7abFa6UsDG/tw5X/03zo"
+    "gYjDK2CIMjeqHtLdVA9ZkLE2Gjl6ykZB8JKZIjb04Gp4c93sDAfdYfd4kEjzHfioelNeiD/W7XnTWbyOjyLY3fgoskf4wfNR"
+    "8dL33/SCXjfg1HTfRhXQYYxbUbfJtqrihk44qo3YmHjpQcxUKzVsU1bbqDwB7nLSCYH7BiKTNU0e1CnQ6/5lJqN50h6y+wxZ"
+    "WynmwEZg0iPY05W1IGUNOkRrEkx5Yo6B+3iBMmllA1sphMThVmyF1jxIetPZoEKcmMHoa2gvSJQ01HlxcPDIz1Ocx3qLKuIj"
+    "wtqulbZzXOaTkYJNlWdV8rEowXgB0uex4OL6lN5Vi73ug+Op2kpyFO+EU0Cbb37EtNZgbDlk2lgGKOq9+VOOR97BYVMakyUe"
+    "rWKg+wmNauQAKyWd1Iq2p1bEPKpUUL4oluV8VS5wbyBRVlBVRbAkJmbZ1qx2C9Ls1tHsRueuODhp3bh8Qdq+Nd8lSJHngTcM"
+    "UlJOx0AlD7taZpr/9wG5e2f2k1PJ2qvPJrPLF5Dte5NdAhLZEL0NAbE6Rtk2bxWkG0fHly8gF0tjuwUEK9KRfTBo0Vpt7xwC"
+    "ElF36QJysZSV8pi9V4JlIMp5sQzL+SKUUb6q8A4DC+VqGSFFAer/oq9IlEjzO0eLwuRuyhHuRQfpbaCxc66aQpEVmuXGYclS"
+    "Utx50QF5G2isS6p2u20W74xK6BwCojUPq1MI+zcXknP5AvI27LzOOSARdZcuIBdLWUmd5T0ZKlWg5rXyXilflPm/aqVUzRcr"
+    "JUmWYUkBVfCavnIlTbK663+6/71g5qBDGTG4a04RZPXwL/7rQyr35Yg2sELHP2/6yoMQHN6FzkNypv/KReSlBOg6JScbhsCI"
+    "RXQyPXsiWM8+RRMdP/t2AiLxyflRd8EtnmnIpBay7THRo+eBOe/X85z0o8pPc+9w8LvCAaD0ISGq0NPn7mcM7plQIyazARwD"
+    "i5eHoCLh7IkODO+bLBjRFwdymr0egnhsHzhnT10gw7qOHH01RlD/8f6nZ08tgClFTrR5B0ebgUGCsrLQs1p4xx3+bmwACw9Q"
+    "sWBhYlncQJBi4CkIPPXi8WcvHn/y4vHTf378i5effRdFTcjKn68++uLVrz7892+/EF79+umrDz+O4izdm/rZB3MGBDrR0ekE"
+    "BPF6yGePT247Lnz5+fLL5V+XXz1/f/mlsPzL8s/C8w+W3y6/439fP/+I27z8ZvlNdCDVY8kAhClaABMIlk6ePfnbL2P54Ew8"
+    "vKcppH351fIPfM7nP9sYEB03xe64k7MnpsDDI4z+/vUnu0RgMQ7Me/n5H1/+5vf/evynNKcuxvkx8I7FQtCf/y6AbqozVBiR"
+    "F0KSVXvl0X8AUEsDBBQAAAAIAJVwfV2UIVifeQAAAMUAAAAlAAAAcmVzb3VyY2VzL3Byb2plY3QtY292ZXIucG5nLm1ldGEu"
+    "anNvbmWNQQ6FIAxE957CsP7q3nP8CzRYDfIRUlBjDHe38NGNq2ZmXmfOqq4F4Sj6dLxdSaLvHNkZZWik3ZBat0zikziDAQYI"
+    "wPDJmh2tliG9KgMTZojNf8sDsRMOl7TYLWnvQN4oRxv81py9NzMSS6lRBr+lJq91BYlVvABQSwMEFAAAAAgAlXB9XaQb/58/"
+    "AAAARgAAABsAAAByZXNvdXJjZXMvcHJvamVjdC1jb3Zlci5wbmfrDPBz5+WS4mJgYOD19HAJAtKMIMzBBiTlRY90giVcHEMq"
+    "biWnJPyI52dgamdseO2+axJQgsHT1c9lnVNCEwBQSwMEFAAAAAgAlXB9XQ+da/AEAAAAAgAAAAcAAAAuZm9ybWF0KzMCAFBL"
+    "AQIUAxQAAAAIAJVwfV0gAZzXPQAAAEAAAAAaAAAAAAAAAAAAAACAAQAAAABtZXRhL3BlcnNpc3RlbmNlLW1ldGEuanNvblBL"
+    "AQIUAxQAAAAIAJVwfV3hwxiSAAIAAE8EAAAMAAAAAAAAAAAAAACAAXUAAABwcm9qZWN0Lmpzb25QSwECFAMUAAAACACVcH1d"
+    "GK//eh8CAACuCAAADQAAAAAAAAAAAAAAgAGfAgAAcHJvZmlsZXMuanNvblBLAQIUAxQAAAAIAJVwfV0sxzt8RgEAAE0CAAAy"
+    "AAAAAAAAAAAAAACAAekEAABjYW52YXNlcy9lMDhjYzZmYS04YWQyLTQ1ZWQtODNmNS0xMmIwNWMzYmMxNjkuanNvblBLAQIU"
+    "AxQAAAAIAJVwfV27RoD+mAMAADcVAAA9AAAAAAAAAAAAAACAAX8GAABjYW52YXNlcy9lMDhjYzZmYS04YWQyLTQ1ZWQtODNm"
+    "NS0xMmIwNWMzYmMxNjkvZGlzcGxheXMtMC5qc29uUEsBAhQDFAAAAAgAlXB9XWghMaGoBwAA7iQAABkAAAAAAAAAAAAAAIAB"
+    "cgoAAGRldmljZXMvZGV2aWNlLU1EMi0xLmpzb25QSwECFAMUAAAACACVcH1dlCFYn3kAAADFAAAAJQAAAAAAAAAAAAAAgAFR"
+    "EgAAcmVzb3VyY2VzL3Byb2plY3QtY292ZXIucG5nLm1ldGEuanNvblBLAQIUAxQAAAAIAJVwfV2kG/+fPwAAAEYAAAAbAAAA"
+    "AAAAAAAAAACAAQ0TAAByZXNvdXJjZXMvcHJvamVjdC1jb3Zlci5wbmdQSwECFAMUAAAACACVcH1dD51r8AQAAAACAAAABwAA"
+    "AAAAAAAAAAAAgAGFEwAALmZvcm1hdFBLBQYAAAAACQAJAKACAACuEwAAAAA="
+)
+
+
+def _rand_id(prefix):
+    """Zufällige 12-stellige ID im Stil von xTool Studio, z. B. "binding:xQKxFNZ0TVLF"."""
+    alphabet = string.ascii_letters + string.digits
+    return prefix + "".join(random.choice(alphabet) for _ in range(12))
+
+
+def builtin_xs_template(label):
+    """Eingebaute Vorlage (nur xTool S1 40 W, Material 1/8" (3 mm) Basswood Plywood)."""
+    if label != "xTool S1":
+        return None
+    try:
+        return XsArchive.read(io.BytesIO(base64.b64decode(_BUILTIN_S1_40W_B64)))
+    except Exception:
+        return None
+
+
+def xs_validate(arch):
+    """Prüft, ob alle Verweise (Profile, Patches, Zuordnungen, Designs) auflösbar sind."""
+    problems = []
+    profiles = _profiles_get(arch)[1]
+    canv = xs_canvases(arch)
+    ids_by_canvas = {}
+    for cid, info in canv.items():
+        ids = set()
+        for name in info["chunks"]:
+            lst = _chunk_list(arch.json(name)) or []
+            ids.update(d.get("id") for d in lst if isinstance(d, dict))
+        ids_by_canvas[cid] = ids
+    for dname in arch.names(_DEVICE_FILE):
+        dev = arch.json(dname)
+        processing = dev.get("processing") if isinstance(dev, dict) else None
+        if not isinstance(processing, dict):
+            continue
+        for cid, pc in processing.items():
+            if cid not in canv:
+                problems.append(f"Einstellungen für nicht vorhandene Leinwand {str(cid)[:8]}")
+                continue
+            for mode, mv in ((pc.get("modes") if isinstance(pc, dict) else None) or {}).items():
+                if not isinstance(mv, dict):
+                    continue
+                patches = mv.get("patches") or {}
+                bindings = [b for b in (mv.get("bindings") or []) if isinstance(b, dict)]
+                binding_ids = {b.get("bindingId") for b in bindings}
+                for ref in mv.get("profileRefs") or []:
+                    if ref not in profiles:
+                        problems.append(f"Profil {ref} fehlt")
+                for pid, patch in patches.items():
+                    if isinstance(patch, dict) and patch.get("profileId") not in profiles:
+                        problems.append(f"Patch {pid} verweist auf fehlendes Profil")
+                for b in bindings:
+                    if "canvasId" in b and b["canvasId"] != cid:
+                        problems.append("Zuordnung mit falscher Leinwand-ID")
+                    if "baseProfileId" in b and b["baseProfileId"] not in profiles:
+                        problems.append(f"Profil {b['baseProfileId']} fehlt")
+                    for pid in b.get("patchIds") or []:
+                        if pid not in patches:
+                            problems.append(f"Patch {pid} fehlt")
+                    if b.get("shadowOf") and b["shadowOf"] not in binding_ids:
+                        problems.append(f"Zuordnung {b['shadowOf']} fehlt")
+                    for did in b.get("displayIds") or []:
+                        if did not in ids_by_canvas[cid]:
+                            problems.append(f"Zuordnung zu fehlendem Objekt {str(did)[:8]}")
+    return sorted(set(problems))
+
+
 def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_material=True,
-             apply_all=False, paginate=False, page_h=None):
+             apply_all=False, paginate=False, page_h=None, profile_label=None,
+             fallback_template=None):
     """
     Führt mehrere .xs-Projekte zu einem zusammen (alle Designs auf einer Leinwand).
     `sources`  = Liste von (Path, XsArchive).
-    `template` = Vorlage-Archiv (Gerät, Lasermodul, Material, Profile); wird als
-                 Grundgerüst verwendet, wenn `use_material` gesetzt ist.
+    Ohne Vorlage dient die am besten passende Quelldatei (Gerät + Material) als
+    unverändertes Grundgerüst; ihre Designs und Einstellungen bleiben unberührt,
+    die übrigen Dateien werden hinzugefügt (inkl. Profile, Patches und Zuordnungen).
+    `template` = optionale Vorlage (Gerät, Lasermodul, Material, Profile); sie ersetzt
+                 das Grundgerüst, wenn `use_material` gesetzt ist.
+    `fallback_template` = wird nur genutzt, wenn keine Datei zu Gerät + Material passt.
     Gibt ein Dict mit "archive", "warnings", "report", "files", "displays",
     "canvases", "without_params" zurück.
     """
@@ -966,40 +1153,108 @@ def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_ma
     if not usable:
         raise ValueError("Keine der Dateien hat ein bekanntes .xs-Format.")
 
+    # ---- Grundgerüst bestimmen
+    base_idx = None
     use_template = template is not None and use_material
-    base = (template if use_template else usable[0][1]).copy()
+    if use_template:
+        base = template.copy()
+    else:
+        flags = [
+            (profile_label is None or xs_matches_device(arch, profile_label), xs_material_hint(arch))
+            for _p, arch, _c in usable
+        ]
+        base_idx = pick_base_index(flags, use_material)
+        qualifies = flags[base_idx][0] and (flags[base_idx][1] or not use_material)
+        if not qualifies and use_material and fallback_template is not None:
+            use_template, template, base_idx = True, fallback_template, None
+            base = template.copy()
+            report.append("Grundgerüst: eingebaute Vorlage (S1 40 W, 3 mm Basswood Plywood)")
+        else:
+            base = usable[base_idx][1].copy()
+            if profile_label and not flags[base_idx][0]:
+                detected = [lab for lab in GERAETE if xs_matches_device(base, lab)]
+                if detected:
+                    warnings.append(
+                        f"Keine der Dateien ist für den {profile_label} gespeichert – das Grundgerüst "
+                        f"(Gerät {', '.join(detected)}) stammt aus „{usable[base_idx][0].name}“."
+                    )
+            if use_material and not flags[base_idx][1]:
+                warnings.append(
+                    f"Das Material {MATERIAL_BASSWOOD} wurde in keiner Datei erkannt – es gilt das "
+                    f"Material aus „{usable[base_idx][0].name}“. Bitte prüfe es in xTool Studio."
+                )
+
     base_canv = xs_canvases(base)
     candidates = [cid for cid, info in base_canv.items() if info["chunks"]]
     if not candidates:
         raise ValueError("Die Vorlage hat ein unbekanntes .xs-Format." if use_template
-                         else "Unbekanntes .xs-Format in der ersten Datei.")
+                         else "Unbekanntes .xs-Format in der Basisdatei.")
     target_cid = candidates[0]
     if len(base_canv) > 1:
-        warnings.append("Die Basisdatei enthält mehrere Leinwände – die weiteren bleiben leer bestehen.")
+        warnings.append("Die Basisdatei enthält mehrere Leinwände – nur die erste wird verwendet.")
 
-    # Grundgerüst leeren: Designs und Zuordnungen werden aus den Quelldateien neu aufgebaut
-    base_chunks, base_displays = xs_displays(base, base_canv)
-    total_before = len(base_displays)
-    target_before = sum(
-        len([d for d in base_chunks[n][1] if isinstance(d, dict)]) for n in base_canv[target_cid]["chunks"]
-    )
-    for _name, (_obj, lst) in base_chunks.items():
-        lst.clear()
+    base_chunks, base_displays_all = xs_displays(base, base_canv)
+    target_chunk_names = base_canv[target_cid]["chunks"]
+    target_displays = [d for n in target_chunk_names for d in base_chunks[n][1] if isinstance(d, dict)]
 
     prof_obj, base_profiles, prof_as_list = _profiles_get(base)
     dev_names = base.names(_DEVICE_FILE)
     base_devs = {n: base.json(n) for n in dev_names}
-    for dev in base_devs.values():
-        for _cid, _mode, mv in _iter_bindings(dev):
-            for b in mv["bindings"]:
-                if isinstance(b, dict) and isinstance(b.get("displayIds"), list):
-                    b["displayIds"] = []
+    canvas_json_name = base_canv[target_cid]["json"]
+    base_cj = base.json(canvas_json_name) if canvas_json_name else {}
 
+    # ---- Prozess-Einstellungen der Zielleinwand im Grundgerüst
+    modes_b, dev_b = {}, None
+    if base_devs:
+        dev_name = next(
+            (n for n, d in base_devs.items()
+             if isinstance(d.get("processing"), dict) and target_cid in d["processing"]),
+            dev_names[0],
+        )
+        dev_b = base_devs[dev_name]
+        if not isinstance(dev_b.get("processing"), dict):
+            dev_b["processing"] = {}
+        pc_b = dev_b["processing"].setdefault(
+            target_cid, {"id": target_cid, "activeMode": "LASER_PLANE", "modes": {}}
+        )
+        modes_b = pc_b.setdefault("modes", {})
+
+    first_block = None
+    if use_template:
+        # Vorlage: Beispiel-Designs, -Zuordnungen und -Konfigurationen entfernen
+        for _name, (_obj, lst) in base_chunks.items():
+            lst.clear()
+        for dev in base_devs.values():
+            for _cid, _mode, mv in _iter_bindings(dev):
+                mv["bindings"] = []
+                if "ignoredDisplayIds" in mv:
+                    mv["ignoredDisplayIds"] = []
+        ext = base_cj.get("extendInfo") if isinstance(base_cj, dict) else None
+        if isinstance(ext, dict) and isinstance(ext.get("displayProcessConfigMap"), dict):
+            ext["displayProcessConfigMap"] = {}
+        used_ids, used_groups = set(), set()
+    else:
+        used_ids = {d.get("id") for d in base_displays_all if d.get("id") is not None}
+        used_groups = {d.get("groupTag") for d in base_displays_all if d.get("groupTag")}
+        first_block = (usable[base_idx][0], target_displays)
+    target_before = len(target_displays)
+    total_before = len(base_displays_all)
+
+    used_binding_ids = {
+        b.get("bindingId") for dev in base_devs.values()
+        for _c, _m, mv in _iter_bindings(dev) for b in mv["bindings"] if isinstance(b, dict)
+    }
+
+    # Material-Voreinstellungen der Vorlage je Bearbeitungsart: (Modus, Art) -> (Profil, [Patches])
     template_by_type = {}
     if use_template and apply_all:
-        for pid, prof in base_profiles.items():
-            if isinstance(prof, dict) and isinstance(prof.get("processingType"), str):
-                template_by_type.setdefault(prof["processingType"], pid)
+        for mode, mv in modes_b.items():
+            for pid in mv.get("profileRefs") or list(base_profiles):
+                prof = base_profiles.get(pid)
+                if isinstance(prof, dict) and isinstance(prof.get("processingType"), str):
+                    patch_ids = [i for i, p in (mv.get("patches") or {}).items()
+                                 if isinstance(p, dict) and p.get("profileId") == pid]
+                    template_by_type.setdefault((mode, prof["processingType"]), (pid, patch_ids))
 
     def import_profile(ref, prof):
         existing = base_profiles.get(ref)
@@ -1008,63 +1263,188 @@ def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_ma
             return ref
         if existing == prof:
             return ref
-        new_ref = str(uuid.uuid4()).upper()
+        new_ref = _rand_id("profile:")
         clone = copy.deepcopy(prof)
         if isinstance(clone, dict) and clone.get("id") == ref:
             clone["id"] = new_ref
         base_profiles[new_ref] = clone
         return new_ref
 
-    used_ids = set()
-    blocks = []                  # (Pfad, Designs)
-    pending = {}                 # Modus -> {"skeleton": …, "items": [Zuordnungen]}
-    replaced, unmatched, no_ref = 0, set(), 0
+    stats = {"replaced": 0, "unmatched": set()}
 
-    for path, arch, canv in usable:
+    def merge_mode(name, mode, mv_s, src_profiles, display_map):
+        """Übernimmt Profile, Patches und Zuordnungen eines Modus in die Zielleinwand."""
+        mv_b = modes_b.get(mode)
+        if mv_b is None:
+            mv_b = {"ignoredDisplayIds": [], "data": copy.deepcopy(mv_s.get("data") or {}),
+                    "profileRefs": [], "patches": {}, "bindings": []}
+            modes_b[mode] = mv_b
+        for key, default in (("ignoredDisplayIds", []), ("profileRefs", []), ("patches", {}), ("bindings", [])):
+            mv_b.setdefault(key, copy.deepcopy(default))
+
+        data_s, data_b = mv_s.get("data") or {}, mv_b.get("data") or {}
+        diffs = [k for k in ("material", "thickness") if k in data_s and k in data_b and data_s[k] != data_b[k]]
+        if diffs:
+            warnings.append(
+                f"„{name}“ verwendet ein anderes Material bzw. eine andere Dicke als das Grundgerüst "
+                f"({', '.join(diffs)}). Die Einstellungen der Objekte wurden unverändert übernommen."
+            )
+
+        pmap, patch_map, bmap = {}, {}, {}
+
+        def prof(old):
+            if old in pmap:
+                return pmap[old]
+            src_p = src_profiles.get(old)
+            new = import_profile(old, src_p) if src_p is not None else old
+            pmap[old] = new
+            if new not in mv_b["profileRefs"]:
+                mv_b["profileRefs"].append(new)
+            return new
+
+        def patch(old):
+            if old in patch_map:
+                return patch_map[old]
+            src_patch = (mv_s.get("patches") or {}).get(old)
+            if src_patch is None:
+                patch_map[old] = old
+                return old
+            np = copy.deepcopy(src_patch)
+            if isinstance(np, dict) and isinstance(np.get("profileId"), str):
+                np["profileId"] = prof(np["profileId"])
+            new = old
+            existing = mv_b["patches"].get(old)
+            if existing is not None and existing != np:
+                new = _rand_id("patch:")
+                if isinstance(np, dict) and "id" in np:
+                    np["id"] = new
+            mv_b["patches"][new] = np
+            patch_map[old] = new
+            return new
+
+        for b in mv_s.get("bindings") or []:
+            if isinstance(b, dict) and isinstance(b.get("bindingId"), str):
+                new = b["bindingId"]
+                if new in used_binding_ids:
+                    new = _rand_id("binding:")
+                bmap[b["bindingId"]] = new
+                used_binding_ids.add(new)
+
+        for b in mv_s.get("bindings") or []:
+            if not isinstance(b, dict):
+                continue
+            nb = copy.deepcopy(b)
+            if isinstance(nb.get("bindingId"), str):
+                nb["bindingId"] = bmap.get(nb["bindingId"], nb["bindingId"])
+            if "canvasId" in nb:
+                nb["canvasId"] = target_cid
+            if isinstance(nb.get("displayIds"), list):
+                nb["displayIds"] = [display_map.get(i, i) for i in nb["displayIds"]]
+            if isinstance(nb.get("shadowOf"), str):
+                nb["shadowOf"] = bmap.get(nb["shadowOf"], nb["shadowOf"])
+            old_prof = nb.get("baseProfileId")
+            src_prof = src_profiles.get(old_prof) if isinstance(old_prof, str) else None
+            ptype = src_prof.get("processingType") if isinstance(src_prof, dict) else None
+            repl = template_by_type.get((mode, ptype)) if (apply_all and use_template) else None
+            if repl:
+                nb["baseProfileId"] = repl[0]
+                if repl[1]:
+                    nb["patchIds"] = list(repl[1])
+                else:
+                    nb.pop("patchIds", None)
+                stats["replaced"] += len(nb.get("displayIds") or [])
+            else:
+                if apply_all and use_template:
+                    stats["unmatched"].add(str(ptype) if ptype else "unbekannt")
+                if isinstance(old_prof, str):
+                    nb["baseProfileId"] = prof(old_prof)
+                if isinstance(nb.get("patchIds"), list):
+                    nb["patchIds"] = [patch(i) for i in nb["patchIds"]]
+            mv_b["bindings"].append(nb)
+
+        for did in mv_s.get("ignoredDisplayIds") or []:
+            did = display_map.get(did, did)
+            if did not in mv_b["ignoredDisplayIds"]:
+                mv_b["ignoredDisplayIds"].append(did)
+
+    blocks = [first_block] if first_block else []
+    union_layers, union_groups, union_cfg = {}, {}, {}
+    no_device = []
+
+    for idx, (path, arch, canv) in enumerate(usable):
+        if (not use_template) and idx == base_idx:
+            n_bind = sum(len(mv["bindings"]) for _c, _m, mv in _iter_bindings(dev_b)) if dev_b else 0
+            report.append(
+                f"{path.name} (Grundgerüst): {len(canv)} Leinwand/Leinwände, {len(target_displays)} "
+                f"Objekt(e), {len(base_profiles)} Profil(e), {n_bind} Zuordnung(en)"
+            )
+            continue
+
         _chunks, displays = xs_displays(arch, canv)
         _p_obj, src_profiles, _as_list = _profiles_get(arch)
-        src_bindings = []
-        for dname in arch.names(_DEVICE_FILE):
-            for _cid, mode, mv in _iter_bindings(arch.json(dname)):
-                src_bindings.extend((mode, mv, b) for b in mv["bindings"] if isinstance(b, dict))
-        report.append(
-            f"{path.name}: {len(canv)} Leinwand/Leinwände, {len(displays)} Objekt(e), "
-            f"{len(src_profiles)} Profil(e), {len(src_bindings)} Zuordnung(en)"
-        )
 
         # Doppelte IDs (z. B. wenn dieselbe Datei zweimal vorhanden ist)
-        mapping = {}
+        mapping, gmap = {}, {}
         for d in displays:
             did = d.get("id")
-            if did is None:
-                continue
-            if did in used_ids:
-                new_id = str(uuid.uuid4()).upper()
-                mapping[did] = new_id
-                d["id"] = new_id
-            used_ids.add(d["id"])
+            if did is not None:
+                if did in used_ids:
+                    new_id = str(uuid.uuid4())
+                    mapping[did] = new_id
+                    d["id"] = new_id
+                used_ids.add(d["id"])
+            gt = d.get("groupTag")
+            if gt:
+                if gt in used_groups and gt not in gmap:
+                    gmap[gt] = str(uuid.uuid4())
+                if gt in gmap:
+                    d["groupTag"] = gmap[gt]
+                used_groups.add(d["groupTag"])
+            if isinstance(d.get("groupTags"), list):
+                d["groupTags"] = [gmap.get(g, g) for g in d["groupTags"]]
 
-        for mode, mv, b in src_bindings:
-            nb = copy.deepcopy(b)
-            if isinstance(nb.get("displayIds"), list):
-                nb["displayIds"] = [mapping.get(i, i) for i in nb["displayIds"]]
-            key, ref = _binding_ref(nb, src_profiles)
-            if ref is None:
-                no_ref += 1
-            else:
-                prof = src_profiles[ref]
-                ptype = prof.get("processingType") if isinstance(prof, dict) else None
-                if ptype in template_by_type:
-                    nb[key] = template_by_type[ptype]
-                    replaced += len(nb.get("displayIds") or [])
-                else:
-                    if apply_all and use_template:
-                        unmatched.add(str(ptype) if ptype else "unbekannt")
-                    nb[key] = import_profile(ref, prof)
-            slot = pending.setdefault(
-                mode, {"skeleton": {k: v for k, v in mv.items() if k != "bindings"}, "items": []}
-            )
-            slot["items"].append(nb)
+        # Einstellungen der Quelldatei (Profile, Patches, Zuordnungen)
+        n_bind = 0
+        had_processing = False
+        for dname in arch.names(_DEVICE_FILE):
+            dev_s = arch.json(dname)
+            processing = dev_s.get("processing") if isinstance(dev_s, dict) else None
+            if not isinstance(processing, dict):
+                continue
+            for _cid_s, pc_s in processing.items():
+                modes_s = pc_s.get("modes") if isinstance(pc_s, dict) else None
+                if not isinstance(modes_s, dict):
+                    continue
+                for mode, mv_s in modes_s.items():
+                    if isinstance(mv_s, dict):
+                        had_processing = True
+                        n_bind += len(mv_s.get("bindings") or [])
+                        if dev_b is None:
+                            no_device.append(path.name)
+                        else:
+                            merge_mode(path.name, mode, mv_s, src_profiles, mapping)
+        report.append(
+            f"{path.name}: {len(canv)} Leinwand/Leinwände, {len(displays)} Objekt(e), "
+            f"{len(src_profiles)} Profil(e), {n_bind} Zuordnung(en)"
+        )
+        if not had_processing:
+            warnings.append(f"„{path.name}“ enthält keine Bearbeitungseinstellungen.")
+
+        # Ebenen, Gruppen und Konfigurationen der Quellleinwände
+        for info in canv.values():
+            if not info["json"]:
+                continue
+            cj = arch.json(info["json"])
+            if isinstance(cj.get("layerData"), dict):
+                for k, v in cj["layerData"].items():
+                    union_layers.setdefault(k, v)
+            if isinstance(cj.get("groupData"), dict):
+                for k, v in cj["groupData"].items():
+                    union_groups.setdefault(gmap.get(k, k), v)
+            cfg = (cj.get("extendInfo") or {}).get("displayProcessConfigMap")
+            if isinstance(cfg, dict):
+                for k, v in cfg.items():
+                    union_cfg.setdefault(mapping.get(k, k), v)
 
         blocks.append((path, displays))
 
@@ -1076,34 +1456,36 @@ def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_ma
                 continue
             if name not in base.entries:
                 base.entries[name] = data
-                base.infos[name] = arch.infos.get(name, base.infos.get(name))
-                if base.infos[name] is None:
-                    del base.infos[name]
+                info = arch.infos.get(name)
+                if info is not None:
+                    base.infos[name] = info
             elif base.entries[name] != data:
                 warnings.append(f"„{name}“ existiert in mehreren Dateien mit unterschiedlichem Inhalt.")
 
+    if no_device:
+        warnings.append(
+            "Keine Geräte-Datei gefunden – die Bearbeitungseinstellungen konnten nicht übernommen werden."
+        )
     if use_template and not xs_material_hint(template):
         warnings.append(
             f"In der Vorlage wurde das Material {MATERIAL_BASSWOOD} nicht erkannt. "
             "Bitte prüfe in xTool Studio das eingestellte Material."
         )
-    if no_ref:
-        warnings.append(f"{no_ref} Zuordnung(en) ohne erkennbares Profil wurden unverändert übernommen.")
     if apply_all and use_template:
         if not template_by_type:
             warnings.append(
                 "Die Vorlage enthält keine Profile mit Bearbeitungsart – die Material-Voreinstellungen "
                 "konnten nicht angewendet werden."
             )
-        elif unmatched:
+        elif stats["unmatched"]:
             warnings.append(
                 "Für diese Bearbeitungsarten enthält die Vorlage keine Voreinstellung, die Objekte "
-                "behalten ihre Werte aus den Dateien: " + ", ".join(sorted(unmatched)) + "."
+                "behalten ihre Werte aus den Dateien: " + ", ".join(sorted(stats["unmatched"])) + "."
             )
-        report.append(f"Material-Voreinstellungen auf {replaced} Objekt(e) angewendet")
+        report.append(f"Material-Voreinstellungen auf {stats['replaced']} Objekt(e) angewendet")
 
-    # Anordnung (bei .xs wird alles auf einer Leinwand zusammengeführt)
-    pages, layout_warnings = layout_blocks(blocks, gap, max_width, False, None, arrange=len(usable) > 1)
+    # ---- Anordnung (bei .xs wird alles auf einer Leinwand zusammengeführt)
+    pages, layout_warnings = layout_blocks(blocks, gap, max_width, False, None, arrange=len(blocks) > 1)
     warnings.extend(layout_warnings)
     all_displays = pages[0]
     if paginate and page_h:
@@ -1114,51 +1496,47 @@ def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_ma
                 "bei .xs-Dateien noch nicht automatisch erstellt – alles liegt auf einer Leinwand."
             )
 
-    # Designs in den letzten Teil der Zielleinwand schreiben
-    last_name = base_canv[target_cid]["chunks"][-1]
-    base_chunks[last_name][1].extend(all_displays)
+    # ---- Designs in den letzten Teil der Zielleinwand schreiben (Basis-Designs liegen schon dort)
+    in_place = {id(d) for d in target_displays}
+    last_name = target_chunk_names[-1]
+    base_chunks[last_name][1].extend(d for d in all_displays if id(d) not in in_place)
     for name, (obj, _lst) in base_chunks.items():
         base.set_json(name, obj)
 
-    # Zuordnungen (Objekt -> Profil) eintragen
-    if base_devs:
-        dev_name = next(
-            (n for n, d in base_devs.items()
-             if isinstance(d.get("processing"), dict) and target_cid in d["processing"]),
-            dev_names[0],
-        )
-        dev = base_devs[dev_name]
-        if not isinstance(dev.get("processing"), dict):
-            dev["processing"] = {}
-        pc = dev["processing"].setdefault(target_cid, {})
-        modes = pc.setdefault("modes", {})
-        for mode, slot in pending.items():
-            mv = modes.setdefault(mode, copy.deepcopy(slot["skeleton"]))
-            mv.setdefault("bindings", [])
-            mv["bindings"].extend(slot["items"])
-        for dev in base_devs.values():
-            for _cid, _mode, mv in _iter_bindings(dev):
-                mv["bindings"] = _merge_bindings(mv["bindings"])
-        for name, dev in base_devs.items():
-            base.set_json(name, dev)
-    elif pending:
-        warnings.append("Keine Geräte-Datei gefunden – die Bearbeitungsparameter konnten nicht übernommen werden.")
+    # ---- Leinwand-Datei: Ebenen, Gruppen, Konfigurationen, Anzahl
+    if canvas_json_name:
+        for key, union in (("layerData", union_layers), ("groupData", union_groups)):
+            if union:
+                if not isinstance(base_cj.get(key), dict):
+                    base_cj[key] = {}
+                for k, v in union.items():
+                    base_cj[key].setdefault(k, v)
+        if union_cfg:
+            ext = base_cj.setdefault("extendInfo", {})
+            if not isinstance(ext.get("displayProcessConfigMap"), dict):
+                ext["displayProcessConfigMap"] = {}
+            for k, v in union_cfg.items():
+                ext["displayProcessConfigMap"].setdefault(k, v)
+        layout = base_cj.get("chunkLayout")
+        if isinstance(layout, dict) and "displayCount" in layout:
+            layout["displayCount"] = len(all_displays)
+        else:
+            _bump_counts(base_cj, target_before, len(all_displays))
+        base.set_json(canvas_json_name, base_cj)
+    if "project.json" in base.entries and total_before > 0:
+        obj = base.json("project.json")
+        if _bump_counts(obj, total_before, total_before - target_before + len(all_displays)):
+            base.set_json("project.json", obj)
 
+    for name, dev in base_devs.items():
+        base.set_json(name, dev)
     _profiles_put(prof_obj, base_profiles, prof_as_list)
     base.set_json("profiles.json", prof_obj)
 
-    # Zähler in Leinwand- und Projektdatei anpassen (falls vorhanden)
-    canvas_json = base_canv[target_cid]["json"]
-    if canvas_json and target_before > 0:
-        obj = base.json(canvas_json)
-        if _bump_counts(obj, target_before, len(all_displays)):
-            base.set_json(canvas_json, obj)
-    if "project.json" in base.entries and total_before > 0:
-        obj = base.json("project.json")
-        if _bump_counts(obj, total_before, len(all_displays)):
-            base.set_json("project.json", obj)
-
-    # Abdeckung der Parameter prüfen
+    # ---- Prüfung des Ergebnisses
+    problems = xs_validate(base)
+    if problems:
+        warnings.append("Interne Prüfung: " + "; ".join(problems[:6]) + (" …" if len(problems) > 6 else ""))
     bound = set()
     for dev in base_devs.values():
         for _cid, _mode, mv in _iter_bindings(dev):
@@ -1167,11 +1545,15 @@ def merge_xs(sources, gap=STANDARD_ABSTAND, max_width=400, template=None, use_ma
                     bound.update(b["displayIds"])
     missing = [d for d in all_displays if d.get("id") not in bound]
     report.append("")
-    report.append(f"Ergebnis: Grundgerüst aus {'Vorlage' if use_template else 'erster Datei'}")
+    report.append(
+        "Ergebnis: Grundgerüst aus Vorlage" if use_template
+        else f"Ergebnis: Grundgerüst aus „{usable[base_idx][0].name}“"
+    )
     report.append(
         f"Ergebnis: {len(all_displays)} Objekt(e), davon {len(all_displays) - len(missing)} "
         f"mit Bearbeitungsparametern, {len(missing)} ohne; {len(base_profiles)} Profil(e)"
     )
+    report.append("Interne Prüfung: " + ("keine Auffälligkeiten" if not problems else f"{len(problems)} Auffälligkeit(en)"))
     if missing:
         warnings.append(
             f"{len(missing)} von {len(all_displays)} Objekten haben keine gespeicherten "
@@ -1394,7 +1776,7 @@ class App(tk.Tk):
         )
         combo.pack(side="left", padx=6)
         combo.bind("<<ComboboxSelected>>", lambda e: self.on_device_change())
-        ttk.Button(drow, text="Vorlage…", command=self.set_profile_manually).pack(side="left")
+        ttk.Button(drow, text="Vorlage (optional)…", command=self.set_profile_manually).pack(side="left")
 
         mat_row = ttk.Frame(f4)
         mat_row.pack(fill="x", padx=(22, 0), pady=(4, 0))
@@ -1702,29 +2084,21 @@ class App(tk.Tk):
             save_config(self.cfg)
 
     def get_profile(self, label, use_material):
-        """Vorlage (.xcs) für das Gerät; bei Bedarf wird danach gefragt."""
+        """Gerät/Lasermodul/Material für das Gerät – aus den Dateien oder einer optionalen Vorlage."""
         templates = self.cfg.get("templates", {})
         profiles = self.cfg.get("profiles", {})
-        snap = templates.get(label) if use_material else (profiles.get(label) or templates.get(label))
-        if snap:
-            return snap
-        if self.ask_template_file(label, ".xcs") is None:
-            return None
-        return self.cfg.get("templates", {}).get(label)
+        if use_material:
+            return templates.get(label) or profiles.get(label)
+        return profiles.get(label) or templates.get(label)
 
     def get_xs_template(self, label):
-        """Vorlage (.xs) für das Gerät als Archiv; bei Bedarf wird danach gefragt."""
+        """Optionale .xs-Vorlage für das Gerät (nur wenn du eine über „Vorlage…“ gesetzt hast)."""
         info = self.cfg.get("xs_templates", {}).get(label)
         if not info or not Path(info.get("path", "")).is_file():
-            if self.ask_template_file(label, ".xs") is None:
-                return None
-            info = self.cfg.get("xs_templates", {}).get(label)
-            if not info:
-                return None
+            return None
         try:
             return XsArchive.read(Path(info["path"]))
-        except Exception as exc:
-            messagebox.showerror("Vorlage nicht lesbar", str(exc))
+        except Exception:
             return None
 
     def ask_template_file(self, label, want=None):
@@ -1742,7 +2116,7 @@ class App(tk.Tk):
             kind, save_hint = " (.xs oder .xcs)", "als .xs (neues Format) – oder nimm eine vorhandene .xcs"
         messagebox.showinfo(
             f"Vorlage für {label}",
-            f"Für den {label} brauche ich einmalig eine Vorlage-Datei{kind}:\n\n"
+            f"Optional: Eine Vorlage-Datei{kind} für den {label} – nur nötig, wenn deine Dateien kein Gerät/Material enthalten:\n\n"
             f"1. Öffne xTool Studio und wähle den {label} (mit dem richtigen Lasermodul).\n"
             f"2. Stelle als Material {MATERIAL_BASSWOOD} ein.\n"
             "3. Lege je ein Objekt für Schneiden, Linien-Gravur, Flächen-Gravur (und bei Bedarf "
@@ -2005,18 +2379,19 @@ class App(tk.Tk):
         profile = None
         if label:
             self.learn_from_entries(entries)
-            self.config(cursor="")
             profile = self.get_profile(label, use_material)
             if profile is None:
-                return None
-            self.config(cursor="watch")
+                warnings.append(
+                    f"In den .xcs-Dateien wurde keine Geräteinformation für den {label} gefunden – "
+                    "es gilt das Gerät der besten passenden Datei."
+                )
 
         gap, width, height = self.layout_values()
         result = merge_xcs(
             entries, gap, width,
             profile=profile, profile_label=label,
             use_material=use_material,
-            apply_all=bool(self.apply_all.get()) and use_material,
+            apply_all=bool(self.apply_all.get()) and use_material and profile is not None,
             paginate=bool(self.paginate.get()), page_h=height,
         )
         warnings.extend(result["warnings"])
@@ -2040,17 +2415,11 @@ class App(tk.Tk):
         if not sources:
             raise ValueError("Keine .xs-Datei konnte gelesen werden.")
 
-        template = None
-        if label and use_material:
-            self.config(cursor="")
-            template = self.get_xs_template(label)
-            if template is None:
-                return None
-            self.config(cursor="watch")
-        elif label:
+        template = self.get_xs_template(label) if (label and use_material) else None
+        if self.apply_all.get() and use_material and template is None:
             warnings.append(
-                "Bei .xs-Dateien wird das Gerät über die Vorlage gesetzt. Mit „Wie in den Dateien“ "
-                "bleibt das Gerät der ersten Datei bestehen."
+                "„Material-Voreinstellungen auf alle Objekte anwenden“ braucht eine Vorlage "
+                "(Button „Vorlage (optional)…“) und wurde übersprungen."
             )
 
         gap, width, height = self.layout_values()
@@ -2059,6 +2428,8 @@ class App(tk.Tk):
             template=template, use_material=use_material,
             apply_all=bool(self.apply_all.get()) and use_material,
             paginate=bool(self.paginate.get()), page_h=height,
+            profile_label=label,
+            fallback_template=builtin_xs_template(label) if (label and use_material) else None,
         )
         warnings.extend(result["warnings"])
         root = self.source_root()

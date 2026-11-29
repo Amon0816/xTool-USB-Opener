@@ -14,7 +14,7 @@ Das Programm liest XCS/XS-Dateien von einem USB-Stick oder aus einem normalen Or
 
 Die Originaldateien werden dabei nicht verändert.
 
-Da XCS/XS-Dateien im Grunde auf JSON basieren, können sie relativ einfach bearbeitet werden. Das Programm verändert also nichts direkt in xTool Studio, sondern arbeitet ausschließlich mit den Projektdateien.
+Da XCS/XS-Dateien im Grunde auf JSON bzw ZIP basieren, können sie relativ einfach bearbeitet werden. Das Programm verändert also nichts direkt in xTool Studio, sondern arbeitet ausschließlich mit den Projektdateien.
 
 ## Unterstützte Cutter
 
@@ -33,7 +33,13 @@ In Zukunft ist ein Auswahlfenster geplant. Die Holzarten können aber auch weite
 
 ## Bilder
 
-Coming Soon
+Die Übersicht zeigt den xTool USB Opener während der Verwendung auf einem Mac.
+
+<img src="Media/xTool_Mac.png" alt="xTool USB Opener auf dem Mac" width="500">
+
+Die Programmoberfläche zeigt die verfügbaren Optionen zum Öffnen der Dateien.
+
+<img src="Media/GUI_Mac.png" alt="GUI auf dem Mac" width="500">
 
 ## Experimentelle Features
 
