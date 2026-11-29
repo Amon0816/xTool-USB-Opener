@@ -50,7 +50,7 @@ Wenn eine Leinwand voll ist, werden die restlichen Dateien automatisch auf einer
 **Python:** [Download](https://www.python.org/downloads/)
 
 **Das Tool selbst:**
-Gehe in diesem Repository in den Ordner für dein Betriebssystem (aktuell wird nur macOS unterstützt) und lade dir die `.py`-Datei der neuesten Version herunter. Sollte diese nicht funktionieren, kannst du eine ältere Version ausprobieren.
+Gehe in den [macOS-Ordner dieses Repositorys](https://github.com/Amon0816/xTool-USB-Opener/tree/main/MacOS) (aktuell wird nur macOS unterstützt) und lade dir die `.py`-Datei der neuesten Version herunter. Sollte diese nicht funktionieren, kannst du eine ältere Version ausprobieren.
 
 ## Ausführung
 
