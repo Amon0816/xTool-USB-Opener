@@ -1,7 +1,5 @@
 # macOS-Versionen
 
-Du bist wegen des Update-Hinweises im Programm hier? In der [Update-Anleitung](UPDATE.md) steht, welche Datei du herunterladen musst und wann ein Update nötig ist.
-
 Wähle die Version passend zu deinen Projektdateien:
 
 - **[V3 (Beta)](V3/)** – experimentelle Version mit Update-Button und Versionsanzeige. Sie kann auch `.xs`-Projekte auf weitere Leinwände verteilen und ordnet Designs platzsparender an. Leinwandgröße und Abstand werden automatisch festgelegt.
