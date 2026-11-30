@@ -2,6 +2,8 @@
 
 Ein Tool, das es ermöglicht, mehrere xTool-Studio-Dateien auf einer gemeinsamen „Leinwand“ zu öffnen.
 
+Diese Software ist für die **Lehrerseite** gedacht. Die Software für die **Schülerseite** findest du im Projekt [xTool USB Saver](https://github.com/Amon0816/xTool-USB-Saver/).
+
 ## Warum?
 
 Wir arbeiten in der Schule oft mit mehreren XS-/XCS-Dateien. Alle zusammen auf dem Lehrerrechner auf einer Leinwand zu öffnen, dauert lange – vor allem, wenn eine Lehrkraft neu in diesem Bereich ist.
